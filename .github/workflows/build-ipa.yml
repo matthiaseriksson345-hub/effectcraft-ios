@@ -9,16 +9,12 @@ on:
         description: "Bundle identifier (change it if your sideloading tool complains)"
         default: "com.example.effectcraft"
 
-concurrency:
-  group: build-ipa
-  cancel-in-progress: true
-
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
