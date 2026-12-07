@@ -9,6 +9,10 @@ on:
         description: "Bundle identifier (change it if your sideloading tool complains)"
         default: "com.example.effectcraft"
 
+concurrency:
+  group: build-ipa
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -38,6 +42,7 @@ jobs:
             ZIP=build/effectcraft-web-0.26.0.zip
           fi
           echo "Using $ZIP"
+          ls -lh "$ZIP"
           unzip -q "$ZIP" -d build/www_src
           INDEX=$(find build/www_src -maxdepth 3 -name index.html | head -n1)
           if [ -z "$INDEX" ]; then
@@ -48,6 +53,7 @@ jobs:
           echo "WWW=$(dirname "$INDEX")" >> "$GITHUB_ENV"
           VER=$(basename "$ZIP" | sed -nE 's/^effectcraft-web-([0-9]+)[_.]([0-9]+)[_.]([0-9]+).*/\1.\2.\3/p')
           echo "APP_VERSION=${VER:-0.26.0}" >> "$GITHUB_ENV"
+          echo "Version: $APP_VERSION"
 
       - name: Build the app
         env:
@@ -57,6 +63,7 @@ jobs:
           APP="build/Payload/EffectCraft.app"
           mkdir -p "$APP"
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          echo "SDK: $SDK"
 
           xcrun --sdk iphoneos swiftc \
             -sdk "$SDK" -target arm64-apple-ios15.0 \
@@ -86,6 +93,8 @@ jobs:
           fi
 
           echo -n "APPL????" > "$APP/PkgInfo"
+          echo "App built successfully"
+          ls -la "$APP"
 
       - name: Package IPA (unsigned)
         run: |
