@@ -120,61 +120,81 @@ final class LocalServer {
                     start = a
                     if let b = UInt64(ab[1]) { end = min(b, end) }
                 }
+                if size == 0 || start > end {
+                    try? fh.close()
+                    return fail(c, 416, "Range Not Satisfiable")
+                }
+                status = "206 Partial Content"
+                extra = "Content-Range: bytes \(start)-\(end)/\(size)\r\n"
             }
-            if start > end || start >= size {
-                return fail(c, 416, "Range Not Satisfiable")
-            }
-            status = "206 Partial Content"
-            extra = "Content-Range: bytes \(start)-\(end)/\(size)\r\n"
         }
-        let length = end - start + 1
+        let length: UInt64 = size == 0 ? 0 : end - start + 1
 
-        let mime: String
-        switch url.pathExtension.lowercased() {
-        case "html", "htm": mime = "text/html; charset=utf-8"
-        case "js", "mjs": mime = "text/javascript; charset=utf-8"
-        case "css": mime = "text/css; charset=utf-8"
-        case "json", "map": mime = "application/json"
-        case "wasm": mime = "application/wasm"
-        case "png": mime = "image/png"
-        case "jpg", "jpeg": mime = "image/jpeg"
-        case "svg": mime = "image/svg+xml"
-        case "ico": mime = "image/x-icon"
-        case "woff2": mime = "font/woff2"
-        case "woff": mime = "font/woff"
-        case "ttf": mime = "font/ttf"
-        case "txt", "md": mime = "text/plain; charset=utf-8"
-        case "webmanifest": mime = "application/manifest+json"
-        default: mime = "application/octet-stream"
-        }
+        let header = "HTTP/1.1 \(status)\r\n"
+            + "Content-Type: \(mime(url.pathExtension))\r\n"
+            + "Content-Length: \(length)\r\n"
+            + extra
+            + "Accept-Ranges: bytes\r\n"
+            + "Cache-Control: no-cache\r\n"
+            + "X-Content-Type-Options: nosniff\r\n"
+            + "Connection: close\r\n\r\n"
 
-        var header = "HTTP/1.1 \(status)\r\n"
-        header += "Content-Type: \(mime)\r\n"
-        header += "Content-Length: \(length)\r\n"
-        header += "Accept-Ranges: bytes\r\n"
-        header += "Cache-Control: no-cache\r\n"
-        header += "Access-Control-Allow-Origin: *\r\n"
-        header += extra
-        header += "Connection: close\r\n\r\n"
-
-        if method == "HEAD" {
-            c.send(content: Data(header.utf8), completion: .contentProcessed { _ in c.cancel() })
+        if method == "HEAD" || length == 0 {
+            try? fh.close()
+            c.send(content: Data(header.utf8), contentContext: .finalMessage, isComplete: true,
+                   completion: .contentProcessed { _ in c.cancel() })
             return
         }
-
-        fh.seek(toFileOffset: start)
-        let body = fh.readData(ofLength: Int(length))
-        fh.closeFile()
-        var payload = Data(header.utf8)
-        payload.append(body)
-        c.send(content: payload, completion: .contentProcessed { _ in c.cancel() })
+        do { try fh.seek(toOffset: start) } catch { try? fh.close(); return fail(c, 500, "Server Error") }
+        c.send(content: Data(header.utf8), contentContext: .defaultMessage, isComplete: false,
+               completion: .contentProcessed { [weak self] err in
+            if err != nil { try? fh.close(); c.cancel(); return }
+            self?.stream(c, fh, remaining: length)
+        })
     }
 
-    private func fail(_ c: NWConnection, _ code: Int, _ msg: String) {
-        let body = "\(code) \(msg)\n"
-        let header = "HTTP/1.1 \(code) \(msg)\r\nContent-Type: text/plain\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
-        c.send(content: Data((header + body).utf8), completion: .contentProcessed { _ in c.cancel() })
+    /// Sends the file in chunks, waiting for each one to be accepted (so a 90 MB wasm never sits in memory).
+    private func stream(_ c: NWConnection, _ fh: FileHandle, remaining: UInt64) {
+        let n = Int(min(remaining, 512 * 1024))
+        let chunk = (try? fh.read(upToCount: n)) ?? nil
+        guard let data = chunk, !data.isEmpty else {
+            try? fh.close()
+            c.cancel()
+            return
+        }
+        let left = remaining - UInt64(data.count)
+        let last = left == 0
+        c.send(content: data, contentContext: last ? .finalMessage : .defaultMessage, isComplete: last,
+               completion: .contentProcessed { [weak self] err in
+            if err != nil || last {
+                try? fh.close()
+                c.cancel()
+            } else {
+                self?.stream(c, fh, remaining: left)
+            }
+        })
     }
 
-    deinit { listener?.cancel() }
+    private func fail(_ c: NWConnection, _ code: Int, _ text: String) {
+        let body = Data(text.utf8)
+        let h = "HTTP/1.1 \(code) \(text)\r\nContent-Type: text/plain\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        c.send(content: Data(h.utf8) + body, contentContext: .finalMessage, isComplete: true,
+               completion: .contentProcessed { _ in c.cancel() })
+    }
+
+    private func mime(_ ext: String) -> String {
+        switch ext.lowercased() {
+        case "html", "htm": return "text/html; charset=utf-8"
+        case "js", "mjs": return "text/javascript; charset=utf-8"
+        case "wasm": return "application/wasm"
+        case "json": return "application/json"
+        case "webmanifest": return "application/manifest+json"
+        case "css": return "text/css; charset=utf-8"
+        case "svg": return "image/svg+xml"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "txt", "md": return "text/plain; charset=utf-8"
+        default: return "application/octet-stream"
+        }
+    }
 }
